@@ -37,6 +37,7 @@ const DARWIN_ROOT = ["/.DocumentRevisions-V100", "/.Spotlight-V100", "/.Trashes"
 
 const WIN32_HOME = ["AppData", "Downloads", "Desktop", "Documents", "Pictures", "Music", "Videos", "OneDrive"]
 
+// altimate_change start — sensitive file/directory detection for write protection
 /**
  * Directories and file patterns that should require explicit permission before
  * write operations, even when they are located inside the project boundary.
@@ -76,6 +77,7 @@ const SENSITIVE_EXTENSIONS = [".pem", ".key", ".p12", ".pfx"]
 
 /** Whether the current platform uses case-insensitive filesystem by default. */
 const CASE_INSENSITIVE = process.platform === "darwin" || process.platform === "win32"
+// altimate_change end
 
 export namespace Protected {
   /** Directory basenames to skip when scanning the home directory. */
@@ -97,6 +99,7 @@ export namespace Protected {
     return []
   }
 
+  // altimate_change start — sensitive write detection
   /**
    * Check if a file path targets a sensitive directory or file that should
    * require explicit user permission before modification, even inside the project.
@@ -136,4 +139,5 @@ export namespace Protected {
 
     return undefined
   }
+  // altimate_change end
 }

@@ -152,7 +152,6 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       }
     }
     // altimate_change end
-
     sdk.event.listen((e) => {
       const event = e.details
       switch (event.type) {
@@ -407,30 +406,16 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             break
           }
           // altimate_change end
-          // altimate_change start - smooth streaming: direct path update avoids produce() proxy overhead
-          if (Flag.ALTIMATE_SMOOTH_STREAMING) {
-            const field = event.properties.field as keyof (typeof parts)[number]
-            const existing = parts[result.index][field] as string | undefined
-            setStore(
-              "part",
-              event.properties.messageID,
-              result.index,
-              field as any,
-              ((existing ?? "") + event.properties.delta) as any,
-            )
-          } else {
-            setStore(
-              "part",
-              event.properties.messageID,
-              produce((draft) => {
-                const part = draft[result.index]
-                const field = event.properties.field as keyof typeof part
-                const existing = part[field] as string | undefined
-                ;(part[field] as string) = (existing ?? "") + event.properties.delta
-              }),
-            )
-          }
-          // altimate_change end
+          setStore(
+            "part",
+            event.properties.messageID,
+            produce((draft) => {
+              const part = draft[result.index]
+              const field = event.properties.field as keyof typeof part
+              const existing = part[field] as string | undefined
+              ;(part[field] as string) = (existing ?? "") + event.properties.delta
+            }),
+          )
           break
         }
 
@@ -472,7 +457,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     const args = useArgs()
 
     async function bootstrap() {
-      Log.Default.debug("bootstrapping")
+      console.log("bootstrapping")
       const start = Date.now() - 30 * 24 * 60 * 60 * 1000
       const sessionListPromise = sdk.client.session
         .list({ start: start })

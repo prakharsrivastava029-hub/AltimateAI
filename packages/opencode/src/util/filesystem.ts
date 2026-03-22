@@ -146,22 +146,14 @@ export namespace Filesystem {
   }
 
   export function contains(parent: string, child: string) {
-    const rel = relative(parent, child)
-    // Block cross-drive paths on Windows where relative() returns an absolute path
-    if (isAbsolute(rel)) return false
-    return !rel.startsWith("..")
+    return !relative(parent, child).startsWith("..")
   }
 
+  // altimate_change start — symlink-aware containment check
   /**
-   * Symlink-aware containment check. Resolves both paths to their real
-   * filesystem location before comparing, preventing symlink escape attacks.
-   * For non-existent paths (write operations), walks up to the nearest
-   * existing ancestor and resolves from there.
+   * Like `contains()` but resolves symlinks via realpathSync so that a symlink
+   * pointing outside the parent is correctly rejected.
    * Falls back to lexical `contains()` if resolution fails entirely.
-   *
-   * Note: Like all application-level path checks, this is subject to TOCTOU
-   * races — a symlink could be created between check and use. Only OS-level
-   * sandboxing (Seatbelt, bubblewrap) can fully prevent this.
    */
   export function containsReal(parent: string, child: string): boolean {
     let realParent: string
@@ -182,25 +174,11 @@ export namespace Filesystem {
     }
 
     // SECURITY: If the raw child path contains '..' segments, reject it.
-    // realpathSync normalizes '..' lexically (before symlink resolution),
-    // but the OS kernel resolves symlinks THEN applies '..'. For example:
-    //   realpathSync("project/symlink/..") → project/  (lexical)
-    //   writeFile("project/symlink/../f")  → writes outside project (kernel)
-    // Since we can't trust realpathSync's resolution of paths with '..',
-    // any path containing '..' that couldn't be fully resolved above is denied.
     const segments = child.split(/[/\\]/)
     if (segments.includes("..")) return false
 
     // Walk up the directory tree to find the nearest existing ancestor,
-    // then append the remaining segments. This handles write operations
-    // where the target directory hasn't been created yet.
-    //
-    // CRITICAL: realpathSync normalizes '..' lexically (before symlink resolution),
-    // but the OS kernel resolves symlinks THEN applies '..'. For example:
-    //   realpathSync("project/symlink/..") → project/  (lexical)
-    //   writeFile("project/symlink/../f")  → writes outside project (kernel)
-    // Therefore, if any trailing segment is '..', we MUST deny the access since
-    // we cannot predict where the OS will actually write.
+    // then append the remaining segments.
     let current = child
     const trailing: string[] = []
     while (true) {
@@ -212,7 +190,6 @@ export namespace Filesystem {
       } catch {
         const parent_ = dirname(current)
         if (parent_ === current) {
-          // Reached filesystem root without finding an existing dir — fall back
           return contains(parent, child)
         }
         trailing.unshift(basename(current))
@@ -220,6 +197,7 @@ export namespace Filesystem {
       }
     }
   }
+  // altimate_change end
 
   export async function findUp(target: string, start: string, stop?: string) {
     let current = start

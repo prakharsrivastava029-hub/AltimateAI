@@ -65,6 +65,19 @@ export namespace Agent {
         "*": "ask",
         ...Object.fromEntries(whitelistedDirs.map((dir) => [dir, "allow"])),
       },
+      // altimate_change start - SQL write safety denials
+      sql_execute_write: {
+        "DROP DATABASE *": "deny",
+        "DROP SCHEMA *": "deny",
+        "TRUNCATE *": "deny",
+        "drop database *": "deny",
+        "drop schema *": "deny",
+        "truncate *": "deny",
+        "Drop Database *": "deny",
+        "Drop Schema *": "deny",
+        "Truncate *": "deny",
+      },
+      // altimate_change end
       question: "deny",
       plan_enter: "deny",
       plan_exit: "deny",
@@ -75,40 +88,11 @@ export namespace Agent {
         "*.env.*": "ask",
         "*.env.example": "allow",
       },
-      // Safety defaults for bash commands.
-      // IMPORTANT: "*": "ask" must come FIRST because evaluation uses last-match-wins.
-      //
-      // "ask" = user sees prompt and can approve. Used for destructive file/git
-      //         commands that are common in legitimate workflows (rm -rf ./build,
-      //         git push --force after rebase, git clean in CI).
-      // "deny" = blocked entirely, no prompt. Used for database DDL that is
-      //          almost never intentional in an agent context.
-      //
-      // Users can override any of these in altimate-code.json.
-      bash: {
-        "*": "ask",
-        "rm -rf *": "ask",
-        "rm -fr *": "ask",
-        "git push --force *": "ask",
-        "git push -f *": "ask",
-        "git reset --hard *": "ask",
-        "git clean -f *": "ask",
-        "DROP DATABASE *": "deny",
-        "DROP SCHEMA *": "deny",
-        "TRUNCATE *": "deny",
-        "drop database *": "deny",
-        "drop schema *": "deny",
-        "truncate *": "deny",
-      },
     })
     const user = PermissionNext.fromConfig(cfg.permission ?? {})
 
     // Safety deny rules that CANNOT be overridden by wildcard allows.
     // Appended after user config so they always take precedence via last-match-wins.
-    // Users who need to override must use specific patterns like
-    // `"DROP DATABASE test_db": "allow"` — wildcard `bash: "allow"` won't work.
-    // Both UPPER and lowercase variants are included because Wildcard.match
-    // is case-sensitive on Linux/macOS.
     const safetyDenials = PermissionNext.fromConfig({
       bash: {
         "DROP DATABASE *": "deny",
@@ -206,6 +190,21 @@ export namespace Agent {
         native: true,
       },
       // altimate_change end
+      build: {
+        name: "build",
+        description: "The default agent. Executes tools based on configured permissions.",
+        options: {},
+        permission: PermissionNext.merge(
+          defaults,
+          PermissionNext.fromConfig({
+            question: "allow",
+            plan_enter: "allow",
+          }),
+          user,
+        ),
+        mode: "primary",
+        native: true,
+      },
       plan: {
         name: "plan",
         description: "Plan mode. Disallows all edit tools.",
@@ -224,7 +223,7 @@ export namespace Agent {
               [path.relative(Instance.worktree, path.join(Global.Path.data, path.join("plans", "*.md")))]: "allow",
             },
           }),
-          userWithSafety,
+          user,
         ),
         mode: "primary",
         native: true,
@@ -238,7 +237,7 @@ export namespace Agent {
             todoread: "deny",
             todowrite: "deny",
           }),
-          userWithSafety,
+          user,
         ),
         options: {},
         mode: "subagent",
@@ -263,7 +262,7 @@ export namespace Agent {
               ...Object.fromEntries(whitelistedDirs.map((dir) => [dir, "allow"])),
             },
           }),
-          userWithSafety,
+          user,
         ),
         description: `Fast agent specialized for exploring codebases. Use this when you need to quickly find files by patterns (eg. "src/components/**/*.tsx"), search code for keywords (eg. "API endpoints"), or answer questions about the codebase (eg. "how do API endpoints work?"). When calling this agent, specify the desired thoroughness level: "quick" for basic searches, "medium" for moderate exploration, or "very thorough" for comprehensive analysis across multiple locations and naming conventions.`,
         prompt: PROMPT_EXPLORE,
@@ -282,7 +281,7 @@ export namespace Agent {
           PermissionNext.fromConfig({
             "*": "deny",
           }),
-          userWithSafety,
+          user,
         ),
         options: {},
       },
@@ -298,7 +297,7 @@ export namespace Agent {
           PermissionNext.fromConfig({
             "*": "deny",
           }),
-          userWithSafety,
+          user,
         ),
         prompt: PROMPT_TITLE,
       },
@@ -313,7 +312,7 @@ export namespace Agent {
           PermissionNext.fromConfig({
             "*": "deny",
           }),
-          userWithSafety,
+          user,
         ),
         prompt: PROMPT_SUMMARY,
       },
@@ -329,7 +328,7 @@ export namespace Agent {
         item = result[key] = {
           name: key,
           mode: "all",
-          permission: PermissionNext.merge(defaults, userWithSafety),
+          permission: PermissionNext.merge(defaults, user),
           options: {},
           native: false,
         }
@@ -345,8 +344,7 @@ export namespace Agent {
       item.name = value.name ?? item.name
       item.steps = value.steps ?? item.steps
       item.options = mergeDeep(item.options, value.options ?? {})
-      // Re-apply safety denials AFTER user config so they cannot be overridden
-      item.permission = PermissionNext.merge(item.permission, PermissionNext.fromConfig(value.permission ?? {}), safetyDenials)
+      item.permission = PermissionNext.merge(item.permission, PermissionNext.fromConfig(value.permission ?? {}))
     }
 
     // Ensure Truncate.GLOB is allowed unless explicitly configured

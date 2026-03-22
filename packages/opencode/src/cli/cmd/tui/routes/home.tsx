@@ -158,6 +158,7 @@ export function Home() {
           {/* altimate_change start — upgrade indicator in home footer */}
           <UpgradeIndicator fallback={<text fg={theme.textMuted}>{Installation.VERSION}</text>} />
           {/* altimate_change end */}
+          <text fg={theme.textMuted}>{Installation.VERSION}</text>
         </box>
       </box>
     </>

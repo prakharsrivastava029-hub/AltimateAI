@@ -14,7 +14,6 @@ import { Agent } from "@/agent/agent"
 import { Plugin } from "@/plugin"
 import { Config } from "@/config/config"
 import { ProviderTransform } from "@/provider/transform"
-import { Telemetry } from "@/telemetry" // altimate_change — telemetry for compaction events
 import { ModelID, ProviderID } from "@/provider/schema"
 
 export namespace SessionCompaction {
@@ -62,7 +61,6 @@ export namespace SessionCompaction {
     return `[Tool output cleared — ${part.tool}(${args}) returned ${lines} lines, ${formatBytes(bytes)}${fingerprint}]`
   }
   // altimate_change end
-
   export const Event = {
     Compacted: BusEvent.define(
       "session.compacted",
@@ -151,13 +149,16 @@ export namespace SessionCompaction {
       }
       log.info("pruned", { count: toPrune.length })
       // altimate_change start — telemetry for pruning
-      Telemetry.track({
-        type: "tool_outputs_pruned",
-        timestamp: Date.now(),
-        session_id: input.sessionID,
-        count: toPrune.length,
-        tokens_pruned: pruned,
-      })
+      try {
+        const { Telemetry } = await import("../altimate/telemetry")
+        Telemetry.track({
+          type: "tool_outputs_pruned",
+          timestamp: Date.now(),
+          session_id: input.sessionID,
+          count: toPrune.length,
+          tokens_pruned: pruned,
+        })
+      } catch {}
       // altimate_change end
     }
   }
@@ -165,7 +166,6 @@ export namespace SessionCompaction {
   // altimate_change start — compaction attempt tracking for loop protection
   const compactionAttempts = new Map<string, number>()
   // altimate_change end
-
   export async function process(input: {
     parentID: MessageID
     messages: MessageV2.WithParts[]
@@ -180,13 +180,16 @@ export namespace SessionCompaction {
     input.abort.addEventListener("abort", () => {
       compactionAttempts.delete(input.sessionID)
     }, { once: true })
-    Telemetry.track({
-      type: "compaction_triggered",
-      timestamp: Date.now(),
-      session_id: input.sessionID,
-      trigger: input.auto ? "overflow_detection" : "error_recovery",
-      attempt,
-    })
+    try {
+      const { Telemetry } = await import("../altimate/telemetry")
+      Telemetry.track({
+        type: "compaction_triggered",
+        timestamp: Date.now(),
+        session_id: input.sessionID,
+        trigger: input.auto ? "overflow_detection" : "error_recovery",
+        attempt,
+      })
+    } catch {}
     if (attempt > 3) {
       log.warn("compaction circuit breaker", { sessionID: input.sessionID, attempt })
       return
@@ -280,7 +283,6 @@ When constructing the summary, try to stick to this template:
 - [Any query patterns, anti-patterns, or optimization opportunities found?]
 - [Skip this section entirely if the task is not data-engineering related]
 (altimate_change end)
-
 ## Discoveries
 
 [What notable things were learned during this conversation that would be useful for the next agent to know when continuing the work]
@@ -384,12 +386,8 @@ When constructing the summary, try to stick to this template:
         })
       }
     }
-    if (processor.message.error) {
-      compactionAttempts.delete(input.sessionID) // altimate_change — cleanup on error
-      return "stop"
-    }
+    if (processor.message.error) return "stop"
     Bus.publish(Event.Compacted, { sessionID: input.sessionID })
-    compactionAttempts.delete(input.sessionID) // altimate_change — cleanup on success
     return "continue"
   }
 

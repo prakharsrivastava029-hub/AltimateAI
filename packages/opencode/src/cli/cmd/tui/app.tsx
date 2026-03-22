@@ -6,9 +6,7 @@ import { RouteProvider, useRoute } from "@tui/context/route"
 import { Switch, Match, createEffect, untrack, ErrorBoundary, createSignal, onMount, batch, Show, on } from "solid-js"
 import { win32DisableProcessedInput, win32FlushInputBuffer, win32InstallCtrlCGuard } from "./win32"
 import { Installation } from "@/installation"
-import { UPGRADE_KV_KEY } from "./component/upgrade-indicator-utils"
 import { Flag } from "@/flag/flag"
-import { Log } from "@/util/log"
 import { DialogProvider, useDialog } from "@tui/ui/dialog"
 import { DialogProvider as DialogProviderList } from "@tui/component/dialog-provider"
 import { SDKProvider, useSDK } from "@tui/context/sdk"
@@ -29,12 +27,31 @@ import { Home } from "@tui/routes/home"
 import { Session } from "@tui/routes/session"
 import { PromptHistoryProvider } from "./component/prompt/history"
 import { FrecencyProvider } from "./component/prompt/frecency"
-import { Tracer } from "@/altimate/observability/tracing"
-import { renderTraceViewer } from "@/altimate/observability/viewer"
-import { DialogTraceList } from "./component/dialog-trace-list"
-import fsAsync from "fs/promises"
+import { PromptStashProvider } from "./component/prompt/stash"
+import { DialogAlert } from "./ui/dialog-alert"
+import { ToastProvider, useToast } from "./ui/toast"
+import { ExitProvider, useExit } from "./context/exit"
+import { Session as SessionApi } from "@/session"
+import { TuiEvent } from "./event"
+import { KVProvider, useKV } from "./context/kv"
+import { Provider } from "@/provider/provider"
+import { ArgsProvider, useArgs, type Args } from "./context/args"
+import open from "open"
+import { writeHeapSnapshot } from "v8"
+import { PromptRefProvider, usePromptRef } from "./context/prompt"
+import { TuiConfigProvider } from "./context/tui-config"
+import { TuiConfig } from "@/config/tui"
+import { Log } from "@/util/log"
 
 // altimate_change start - shared trace viewer server
+import fs from "fs/promises"
+import { Tracer } from "@/altimate/observability/tracing"
+import { renderTraceViewer } from "@/altimate/observability/viewer"
+import { DialogTraceList } from "@tui/component/dialog-trace-list"
+import { UPGRADE_KV_KEY } from "@tui/component/upgrade-indicator-utils"
+
+const fsAsync = fs
+
 let traceViewerServer: ReturnType<typeof Bun.serve> | undefined
 let traceViewerTracesDir: string | undefined
 function getTraceViewerUrl(sessionID: string, tracesDir?: string): string {
@@ -86,21 +103,6 @@ function getTraceViewerUrl(sessionID: string, tracesDir?: string): string {
 }
 
 // altimate_change end — renderInlineViewer removed, now using renderTraceViewer from viewer.ts
-import { PromptStashProvider } from "./component/prompt/stash"
-import { DialogAlert } from "./ui/dialog-alert"
-import { ToastProvider, useToast } from "./ui/toast"
-import { ExitProvider, useExit } from "./context/exit"
-import { Session as SessionApi } from "@/session"
-import { TuiEvent } from "./event"
-import { KVProvider, useKV } from "./context/kv"
-import { Provider } from "@/provider/provider"
-import { ArgsProvider, useArgs, type Args } from "./context/args"
-import open from "open"
-import { writeHeapSnapshot } from "v8"
-import { PromptRefProvider, usePromptRef } from "./context/prompt"
-import { TuiConfigProvider } from "./context/tui-config"
-import { TuiConfig } from "@/config/tui"
-
 async function getTerminalBackgroundColor(): Promise<"dark" | "light"> {
   // can't set raw mode if not a TTY
   if (!process.stdin.isTTY) return "dark"
@@ -249,7 +251,7 @@ export function tui(input: {
           keyBindings: [{ name: "y", ctrl: true, action: "copy-selection" }],
           onCopySelection: (text) => {
             Clipboard.copy(text).catch((error) => {
-              Log.Default.error(`Failed to copy console selection to clipboard: ${error}`)
+              console.error(`Failed to copy console selection to clipboard: ${error}`)
             })
           },
         },
@@ -306,7 +308,6 @@ function App() {
     }
   }
   // altimate_change end
-
   useKeyboard((evt) => {
     if (!Flag.OPENCODE_EXPERIMENTAL_DISABLE_COPY_ON_SELECT) return
     if (!renderer.getSelection()) return
@@ -349,7 +350,7 @@ function App() {
   const [terminalTitleEnabled, setTerminalTitleEnabled] = createSignal(kv.get("terminal_title_enabled", true))
 
   createEffect(() => {
-    Log.Default.debug("route changed", { route: route.data })
+    console.log(JSON.stringify(route.data))
   })
 
   // Update terminal window title based on current route and session

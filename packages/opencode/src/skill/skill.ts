@@ -25,7 +25,6 @@ declare const OPENCODE_BUILTIN_SKILLS:
   | { name: string; content: string }[]
   | undefined
 // altimate_change end
-
 export namespace Skill {
   const log = Log.create({ service: "skill" })
   export const Info = z.object({
@@ -156,7 +155,6 @@ export namespace Skill {
       }
     }
     // altimate_change end
-
     // Scan external skill directories (.claude/skills/, .agents/skills/, etc.)
     // Load global (home) first, then project-level (so project-level overwrites)
     if (!Flag.OPENCODE_DISABLE_EXTERNAL_SKILLS) {
@@ -263,6 +261,7 @@ export namespace Skill {
           // altimate_change start — handle builtin: protocol for embedded skills
           `    <location>${skill.location.startsWith("builtin:") ? skill.location : pathToFileURL(skill.location).href}</location>`,
           // altimate_change end
+          `    <location>${pathToFileURL(skill.location).href}</location>`,
           `  </skill>`,
         ]),
         "</available_skills>",

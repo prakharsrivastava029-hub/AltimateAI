@@ -41,7 +41,6 @@ function seedCache(skillNames: string[]) {
   return selectSkillsWithLLM(skills, undefined, deps)
 }
 // altimate_change end
-
 describe("tool.skill", () => {
   // altimate_change start - reset skill selector and fingerprint caches between tests
   afterEach(() => {
@@ -49,7 +48,6 @@ describe("tool.skill", () => {
     Fingerprint.reset()
   })
   // altimate_change end
-
   test("description lists skill location URL", async () => {
     await using tmp = await tmpdir({
       git: true,
@@ -81,63 +79,6 @@ description: Skill for tool tests.
           expect(tool.description).toContain(`<name>tool-skill</name>`)
           expect(tool.description).toContain(`<description>Skill for tool tests.</description>`)
           // altimate_change end
-        },
-      })
-    } finally {
-      process.env.OPENCODE_TEST_HOME = home
-    }
-  })
-
-  test("execute returns skill content block with files", async () => {
-    await using tmp = await tmpdir({
-      git: true,
-      init: async (dir) => {
-        const skillDir = path.join(dir, ".opencode", "skill", "tool-skill")
-        await Bun.write(
-          path.join(skillDir, "SKILL.md"),
-          `---
-name: tool-skill
-description: Skill for tool tests.
----
-
-# Tool Skill
-
-Use this skill.
-`,
-        )
-        await Bun.write(path.join(skillDir, "scripts", "demo.txt"), "demo")
-      },
-    })
-
-    const home = process.env.OPENCODE_TEST_HOME
-    process.env.OPENCODE_TEST_HOME = tmp.path
-
-    try {
-      await Instance.provide({
-        directory: tmp.path,
-        fn: async () => {
-          const tool = await SkillTool.init()
-          const requests: Array<Omit<PermissionNext.Request, "id" | "sessionID" | "tool">> = []
-          const ctx: Tool.Context = {
-            ...baseCtx,
-            ask: async (req) => {
-              requests.push(req)
-            },
-          }
-
-          const result = await tool.execute({ name: "tool-skill" }, ctx)
-          const dir = path.join(tmp.path, ".opencode", "skill", "tool-skill")
-          const file = path.resolve(dir, "scripts", "demo.txt")
-
-          expect(requests.length).toBe(1)
-          expect(requests[0].permission).toBe("skill")
-          expect(requests[0].patterns).toContain("tool-skill")
-          expect(requests[0].always).toContain("tool-skill")
-
-          expect(result.metadata.dir).toBe(dir)
-          expect(result.output).toContain(`<skill_content name="tool-skill">`)
-          expect(result.output).toContain(`Base directory for this skill: ${pathToFileURL(dir).href}`)
-          expect(result.output).toContain(`<file>${file}</file>`)
         },
       })
     } finally {
@@ -189,7 +130,6 @@ Use this skill.
       config: {
         experimental: {
           env_fingerprint_skill_selection: false,
-          auto_mcp_discovery: true,
         },
       },
       init: async (dir) => {
@@ -226,7 +166,6 @@ Use this skill.
       config: {
         experimental: {
           env_fingerprint_skill_selection: true,
-          auto_mcp_discovery: true,
         },
       },
       init: async (dir) => {

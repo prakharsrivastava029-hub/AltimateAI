@@ -81,7 +81,7 @@ export namespace Server {
         if (c.req.method === "OPTIONS") return next()
         const password = Flag.OPENCODE_SERVER_PASSWORD
         if (!password) return next()
-        const username = Flag.OPENCODE_SERVER_USERNAME ?? "altimate" // altimate_change — branded default username
+        const username = Flag.OPENCODE_SERVER_USERNAME ?? "opencode"
         return basicAuth({ username, password })(c, next)
       })
       .use(async (c, next) => {
@@ -116,7 +116,7 @@ export namespace Server {
               return input
 
             // *.altimate.ai (https only, adjust if needed)
-            if (/^https:\/\/([a-z0-9-]+\.)*altimate\.ai$/.test(input)) {
+            if (/^https:\/\/([a-z0-9-]+\.)*opencode\.ai$/.test(input)) {
               return input
             }
             if (opts?.cors?.includes(input)) {

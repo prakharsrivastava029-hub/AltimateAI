@@ -3,6 +3,15 @@ function truthy(key: string) {
   return value === "true" || value === "1"
 }
 
+// altimate_change start - ALTIMATE_CLI_CLIENT with OPENCODE_CLIENT fallback
+Object.defineProperty(Flag, "ALTIMATE_CLI_CLIENT", {
+  get() {
+    return process.env["ALTIMATE_CLI_CLIENT"] ?? process.env["OPENCODE_CLIENT"] ?? "cli"
+  },
+  enumerable: true,
+  configurable: false,
+})
+// altimate_change end
 function falsy(key: string) {
   const value = process.env[key]?.toLowerCase()
   return value === "false" || value === "0"
@@ -17,7 +26,6 @@ function altEnv(altKey: string, openKey: string) {
   return process.env[altKey] ?? process.env[openKey]
 }
 // altimate_change end
-
 export namespace Flag {
   // altimate_change start - ALTIMATE_CLI_CLIENT flag with OPENCODE_CLIENT fallback
   export declare const ALTIMATE_CLI_CLIENT: string
@@ -30,6 +38,9 @@ export namespace Flag {
   export const OPENCODE_CONFIG_CONTENT = process.env["OPENCODE_CONFIG_CONTENT"]
   export const OPENCODE_DISABLE_AUTOUPDATE = truthy("OPENCODE_DISABLE_AUTOUPDATE")
   export const OPENCODE_DISABLE_PRUNE = truthy("OPENCODE_DISABLE_PRUNE")
+  // altimate_change start - opt-out for AI Teammate training system
+  export const ALTIMATE_DISABLE_TRAINING = altTruthy("ALTIMATE_DISABLE_TRAINING", "OPENCODE_DISABLE_TRAINING")
+  // altimate_change end
   // altimate_change start - global opt-out for Altimate Memory
   export const ALTIMATE_DISABLE_MEMORY = altTruthy("ALTIMATE_DISABLE_MEMORY", "OPENCODE_DISABLE_MEMORY")
   // altimate_change end
@@ -40,9 +51,6 @@ export namespace Flag {
   // Declared here, defined via dynamic getter below (must evaluate at access time
   // because --yolo CLI flag sets the env var in middleware after module load)
   export declare const ALTIMATE_CLI_YOLO: boolean
-  // altimate_change end
-  // altimate_change start - opt-out for AI Teammate training system
-  export const ALTIMATE_DISABLE_TRAINING = altTruthy("ALTIMATE_DISABLE_TRAINING", "OPENCODE_DISABLE_TRAINING")
   // altimate_change end
   export const OPENCODE_DISABLE_TERMINAL_TITLE = truthy("OPENCODE_DISABLE_TERMINAL_TITLE")
   export const OPENCODE_PERMISSION = process.env["OPENCODE_PERMISSION"]
@@ -123,6 +131,22 @@ Object.defineProperty(Flag, "OPENCODE_DISABLE_PROJECT_CONFIG", {
   configurable: false,
 })
 
+// altimate_change start - yolo mode: dynamic getter (set at runtime via --yolo flag)
+// ALTIMATE_CLI_YOLO is authoritative when defined; only falls back to OPENCODE_YOLO when undefined
+Object.defineProperty(Flag, "ALTIMATE_CLI_YOLO", {
+  get() {
+    const alt = process.env["ALTIMATE_CLI_YOLO"]
+    if (alt !== undefined) {
+      const v = alt.toLowerCase()
+      return v === "true" || v === "1"
+    }
+    const oc = process.env["OPENCODE_YOLO"]?.toLowerCase()
+    return oc === "true" || oc === "1"
+  },
+  enumerable: true,
+  configurable: false,
+})
+// altimate_change end
 // Dynamic getter for OPENCODE_TUI_CONFIG
 // This must be evaluated at access time, not module load time,
 // because tests and external tooling may set this env var at runtime
@@ -155,30 +179,3 @@ Object.defineProperty(Flag, "OPENCODE_CLIENT", {
   enumerable: true,
   configurable: false,
 })
-
-// altimate_change start - yolo mode: dynamic getter (set at runtime via --yolo flag)
-// ALTIMATE_CLI_YOLO is authoritative when defined; only falls back to OPENCODE_YOLO when undefined
-Object.defineProperty(Flag, "ALTIMATE_CLI_YOLO", {
-  get() {
-    const alt = process.env["ALTIMATE_CLI_YOLO"]
-    if (alt !== undefined) {
-      const v = alt.toLowerCase()
-      return v === "true" || v === "1"
-    }
-    const oc = process.env["OPENCODE_YOLO"]?.toLowerCase()
-    return oc === "true" || oc === "1"
-  },
-  enumerable: true,
-  configurable: false,
-})
-// altimate_change end
-
-// altimate_change start - ALTIMATE_CLI_CLIENT with OPENCODE_CLIENT fallback
-Object.defineProperty(Flag, "ALTIMATE_CLI_CLIENT", {
-  get() {
-    return process.env["ALTIMATE_CLI_CLIENT"] ?? process.env["OPENCODE_CLIENT"] ?? "cli"
-  },
-  enumerable: true,
-  configurable: false,
-})
-// altimate_change end

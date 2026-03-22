@@ -13,7 +13,6 @@ import {
   useContext,
 } from "solid-js"
 import { Dynamic } from "solid-js/web"
-import { Log } from "@/util/log"
 import path from "path"
 import { useRoute, useRouteData } from "@tui/context/route"
 import { useSync } from "@tui/context/sync"
@@ -196,7 +195,7 @@ export function Session() {
         if (scroll) scroll.scrollBy(100_000)
       })
       .catch((e) => {
-        Log.Default.error("session sync failed", { error: e })
+        console.error(e)
         toast.show({
           message: `Session not found: ${route.sessionID}`,
           variant: "error",
@@ -254,7 +253,7 @@ export function Session() {
         `${logo[3] ?? ""}`,
         ``,
         `  ${weak("Session")}${UI.Style.TEXT_NORMAL_BOLD}${title}${UI.Style.TEXT_NORMAL}`,
-        `  ${weak("Continue")}${UI.Style.TEXT_NORMAL_BOLD}altimate -s ${session()?.id}${UI.Style.TEXT_NORMAL}`,
+        `  ${weak("Continue")}${UI.Style.TEXT_NORMAL_BOLD}opencode -s ${session()?.id}${UI.Style.TEXT_NORMAL}`,
         ``,
       ].join("\n"),
     )
@@ -1034,6 +1033,17 @@ export function Session() {
   // snap to bottom when session changes
   createEffect(on(() => route.sessionID, toBottom))
 
+  // altimate_change start - calm mode: cap content width for readability, respect small screens
+  const cappedWidth = createMemo(() => {
+    const cap = Flag.ALTIMATE_CONTENT_MAX_WIDTH
+    if (!cap) return undefined
+    const available = contentWidth()
+    // +3 accounts for paddingLeft on this box
+    const desired = cap + 3
+    // On small screens, don't constrain — let it use full available width
+    return available <= desired ? undefined : desired
+  })
+  // altimate_change end
   return (
     <context.Provider
       value={{

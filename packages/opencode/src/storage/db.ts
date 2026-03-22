@@ -117,7 +117,6 @@ export namespace Database {
     }
   }
   // altimate_change end
-
   export const Client = lazy(() => {
     log.info("opening database", { path: Path })
 

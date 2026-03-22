@@ -5,11 +5,11 @@ import { useDirectory } from "../../context/directory"
 import { useConnected } from "../../component/dialog-model"
 import { createStore } from "solid-js/store"
 import { useRoute } from "../../context/route"
-// altimate_change start - yolo mode visual indicator
-import { Flag } from "@/flag/flag"
-// altimate_change end
 // altimate_change start — upgrade indicator import
 import { UpgradeIndicator } from "../../component/upgrade-indicator"
+// altimate_change end
+// altimate_change start - yolo mode visual indicator
+import { Flag } from "@/flag/flag"
 // altimate_change end
 
 export function Footer() {

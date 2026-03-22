@@ -101,7 +101,6 @@ function getOrCreateTracer(sessionID: string): Tracer | null {
   }
 }
 // altimate_change end
-
 const startEventStream = (input: { directory: string; workspaceID?: string }) => {
   if (eventStream.abort) eventStream.abort.abort()
   const abort = new AbortController()
@@ -116,7 +115,7 @@ const startEventStream = (input: { directory: string; workspaceID?: string }) =>
   }) as typeof globalThis.fetch
 
   const sdk = createOpencodeClient({
-    baseUrl: "http://altimate-code.internal",
+    baseUrl: "http://opencode.internal",
     directory: input.directory,
     experimental_workspaceID: input.workspaceID,
     fetch: fetchFn,
@@ -124,8 +123,6 @@ const startEventStream = (input: { directory: string; workspaceID?: string }) =>
   })
 
   ;(async () => {
-    // Load tracing config once before processing events
-    await loadTracingConfig()
     while (!signal.aborted) {
       const events = await Promise.resolve(
         sdk.event.subscribe(
@@ -215,7 +212,6 @@ const startEventStream = (input: { directory: string; workspaceID?: string }) =>
           // Tracing must never interrupt event forwarding
         }
         // altimate_change end
-
         Rpc.emit("event", event as Event)
       }
 

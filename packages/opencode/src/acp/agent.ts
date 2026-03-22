@@ -201,7 +201,6 @@ export namespace ACP {
             return
           }
           // altimate_change end
-
           const prev = this.permissionQueues.get(permission.sessionID) ?? Promise.resolve()
           const next = prev
             .then(async () => {

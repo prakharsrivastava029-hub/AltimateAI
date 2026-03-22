@@ -23,7 +23,6 @@ import { useExit } from "../../context/exit"
 import { Clipboard } from "../../util/clipboard"
 import type { FilePart } from "@opencode-ai/sdk/v2"
 import { TuiEvent } from "../../event"
-import { Log } from "@/util/log"
 import { iife } from "@/util/iife"
 import { Locale } from "@/util/locale"
 import { formatDuration } from "@/util/format"
@@ -35,6 +34,7 @@ import { useToast } from "../../ui/toast"
 import { useKV } from "../../context/kv"
 import { useTextareaKeybindings } from "../textarea-keybindings"
 import { DialogSkill } from "../dialog-skill"
+import { Log } from "@/util/log"
 // altimate_change start - import prompt enhancement
 import { enhancePrompt, isAutoEnhanceEnabled } from "@/altimate/enhance-prompt"
 let enhancingInProgress = false
@@ -604,7 +604,7 @@ export function Prompt(props: PromptProps) {
       })
 
       if (res.error) {
-        Log.Default.error("Creating a session failed", { error: res.error })
+        console.log("Creating a session failed:", res.error)
 
         toast.show({
           message: "Creating a session failed. Open console for more details.",
@@ -647,7 +647,6 @@ export function Prompt(props: PromptProps) {
       }
     }
     // altimate_change end
-
     // Expand pasted text inline before submitting
     const allExtmarks = input.extmarks.getAllForTypeId(promptPartTypeId)
     const sortedExtmarks = allExtmarks.sort((a: { start: number }, b: { start: number }) => b.start - a.start)
@@ -737,7 +736,6 @@ export function Prompt(props: PromptProps) {
     }
     history.append({
       ...store.prompt,
-      input: inputText,
       mode: currentMode,
     })
     input.extmarks.clear()

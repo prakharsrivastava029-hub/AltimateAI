@@ -1,7 +1,9 @@
 import path from "path"
 import type { Tool } from "./tool"
 import { Instance } from "../project/instance"
+// altimate_change start — sensitive write detection
 import { Protected } from "../file/protected"
+// altimate_change end
 
 type Kind = "file" | "directory"
 
@@ -32,14 +34,11 @@ export async function assertExternalDirectory(ctx: Tool.Context, target?: string
   })
 }
 
+// altimate_change start — sensitive write check
 /**
  * Checks if a write target is a sensitive file or directory (e.g., .git/, .ssh/,
  * .env, credentials). If so, prompts the user for explicit permission even if the
  * path is inside the project boundary.
- *
- * Uses a dedicated "sensitive_write" permission (not "edit") so that agents with
- * `edit: "allow"` don't silently bypass this check. The "sensitive_write" permission
- * defaults to "ask" when not explicitly configured.
  */
 export async function assertSensitiveWrite(ctx: Tool.Context, target?: string) {
   if (!target) return
@@ -59,3 +58,4 @@ export async function assertSensitiveWrite(ctx: Tool.Context, target?: string) {
     },
   })
 }
+// altimate_change end

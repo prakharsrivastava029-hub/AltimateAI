@@ -18,8 +18,6 @@ import { Bus } from "../bus"
 import { ProviderTransform } from "../provider/transform"
 import { SystemPrompt } from "./system"
 import { InstructionPrompt } from "./instruction"
-import { MemoryPrompt } from "../memory/prompt"
-import { UNIFIED_INJECTION_BUDGET } from "../memory/types"
 import { Plugin } from "../plugin"
 import PROMPT_PLAN from "../session/prompt/plan.txt"
 import BUILD_SWITCH from "../session/prompt/build-switch.txt"
@@ -54,8 +52,10 @@ import { decodeDataUrl } from "@/util/data-url"
 import { Fingerprint } from "../altimate/fingerprint"
 import { Config } from "../config/config"
 import { Tracer } from "../altimate/observability/tracing"
+import { Telemetry } from "../altimate/telemetry"
+import { MemoryPrompt } from "../memory"
+import { UNIFIED_INJECTION_BUDGET } from "../memory"
 // altimate_change end
-import { Telemetry } from "@/telemetry" // altimate_change — session telemetry
 
 // @ts-ignore
 globalThis.AI_SDK_LOG_WARNINGS = false
@@ -302,14 +302,6 @@ export namespace SessionPrompt {
 
     let step = 0
     const session = await Session.get(sessionID)
-    // altimate_change start - detect environment fingerprint at session start
-    const altCfg = await Config.get()
-    if (altCfg.experimental?.env_fingerprint_skill_selection === true) {
-      await Fingerprint.detect(Instance.directory, Instance.worktree).catch((e) => {
-        log.warn("fingerprint detection failed", { error: e })
-      })
-    }
-    // altimate_change end
     // altimate_change start — session telemetry tracking
     await Telemetry.init()
     Telemetry.setContext({ sessionId: sessionID, projectId: Instance.project?.id ?? "" })
@@ -336,6 +328,14 @@ export namespace SessionPrompt {
     }
     process.once("beforeExit", emergencySessionEnd)
     process.once("exit", emergencySessionEnd)
+    // altimate_change end
+    // altimate_change start - detect environment fingerprint at session start
+    const altCfg = await Config.get()
+    if (altCfg.experimental?.env_fingerprint_skill_selection === true) {
+      await Fingerprint.detect(Instance.directory, Instance.worktree).catch((e) => {
+        log.warn("fingerprint detection failed", { error: e })
+      })
+    }
     // altimate_change end
     while (true) {
       SessionStatus.set(sessionID, { type: "busy" })
@@ -720,7 +720,6 @@ export namespace SessionPrompt {
       const system = [
         ...(await SystemPrompt.environment(model)),
         ...(skills ? [skills] : []),
-        ...(knowledgeInjection ? [knowledgeInjection] : []),
         ...(await InstructionPrompt.system()),
       ]
       const format = lastUser.format ?? { type: "text" }
@@ -742,7 +741,6 @@ export namespace SessionPrompt {
         })
       }
       // altimate_change end
-
       const result = await processor.process({
         user: lastUser,
         agent,
@@ -797,7 +795,6 @@ export namespace SessionPrompt {
       toolCallCount += stepParts.filter((p) => p.type === "tool").length
       if (processor.message.error) sessionHadError = true
       // altimate_change end
-
       if (result === "stop") break
       if (result === "compact") {
         // altimate_change start — track compaction count
@@ -1473,7 +1470,7 @@ export namespace SessionPrompt {
         })
       }
       const wasPlan = input.messages.some((msg) => msg.info.role === "assistant" && msg.info.agent === "plan")
-      if (wasPlan && input.agent.name === "builder") {
+      if (wasPlan && input.agent.name === "build") {
         userMessage.parts.push({
           id: PartID.ascending(),
           messageID: userMessage.info.id,

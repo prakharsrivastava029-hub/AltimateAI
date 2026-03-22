@@ -160,8 +160,7 @@ export namespace Tool {
             // Telemetry must never break tool execution
           }
           // altimate_change end
-          // Truncation runs after telemetry so I/O errors from
-          // Truncate.output() are not misattributed as tool failures.
+          // skip truncation for tools that handle it themselves
           if (result.metadata.truncated !== undefined) {
             return result
           }
