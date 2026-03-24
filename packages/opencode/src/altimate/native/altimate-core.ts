@@ -38,26 +38,69 @@ function fail(error: unknown): AltimateCoreResult {
 }
 
 // ---------------------------------------------------------------------------
-// IFF / QUALIFY transpile transforms (ported from Python guard.py)
+// Snowflake → target dialect transpile transforms
 // ---------------------------------------------------------------------------
 
 const IFF_PATTERN = /\bIFF\s*\(([^,()]+),\s*([^,()]+),\s*([^()]+)\)/gi
 
 /**
- * Iteratively convert Snowflake IFF(cond, a, b) to
- * CASE WHEN cond THEN a ELSE b END.
+ * Convert Snowflake IFF(cond, a, b) to IF(cond, a, b) for BigQuery,
+ * or CASE WHEN cond THEN a ELSE b END for other targets.
  */
-export function preprocessIff(sql: string): string {
+export function preprocessIff(sql: string, targetDialect?: string): string {
+  const target = targetDialect?.toLowerCase() ?? ""
+  const useIf = target === "bigquery"
   let current = sql
   for (let i = 0; i < 10; i++) {
-    const next = current.replace(
-      IFF_PATTERN,
-      "CASE WHEN $1 THEN $2 ELSE $3 END",
-    )
+    const next = useIf
+      ? current.replace(IFF_PATTERN, "IF($1, $2, $3)")
+      : current.replace(IFF_PATTERN, "CASE WHEN $1 THEN $2 ELSE $3 END")
     if (next === current) break
     current = next
   }
   return current
+}
+
+/**
+ * Convert Snowflake TRY_TO_NUMBER/TRY_TO_DECIMAL/TRY_TO_NUMERIC to SAFE_CAST for BigQuery.
+ */
+export function preprocessTryToNumber(sql: string): string {
+  return sql.replace(
+    /\bTRY_TO_(?:NUMBER|DECIMAL|NUMERIC)\s*\(\s*([^()]+?)\s*\)/gi,
+    "SAFE_CAST($1 AS NUMERIC)",
+  )
+}
+
+/**
+ * Convert Snowflake ARRAY_AGG(expr) WITHIN GROUP (ORDER BY ...) to
+ * ARRAY_AGG(expr ORDER BY ...) for BigQuery.
+ */
+export function preprocessArrayAggWithinGroup(sql: string): string {
+  return sql.replace(
+    /\bARRAY_AGG\s*\(\s*([^()]+?)\s*\)\s*WITHIN\s+GROUP\s*\(\s*ORDER\s+BY\s+([^()]+?)\s*\)/gi,
+    "ARRAY_AGG($1 ORDER BY $2)",
+  )
+}
+
+/**
+ * Convert Snowflake FLATTEN(input => expr) to UNNEST(expr) for BigQuery.
+ */
+export function preprocessFlatten(sql: string): string {
+  return sql.replace(
+    /\bFLATTEN\s*\(\s*(?:input\s*=>\s*)?([^()]+?)\s*\)/gi,
+    "UNNEST($1)",
+  )
+}
+
+/**
+ * Apply all Snowflake → BigQuery preprocessing transforms.
+ */
+export function preprocessSnowflakeToBigQuery(sql: string): string {
+  let result = preprocessIff(sql, "bigquery")
+  result = preprocessTryToNumber(result)
+  result = preprocessArrayAggWithinGroup(result)
+  result = preprocessFlatten(result)
+  return result
 }
 
 const QUALIFY_PATTERN =
@@ -65,6 +108,7 @@ const QUALIFY_PATTERN =
 
 /**
  * Wrap QUALIFY clause into outer SELECT for targets that lack native support.
+ * BigQuery supports QUALIFY natively, so it's excluded.
  */
 export function postprocessQualify(sql: string): string {
   const m = QUALIFY_PATTERN.exec(sql)
@@ -76,7 +120,89 @@ export function postprocessQualify(sql: string): string {
   return suffix ? `${wrapped} ${suffix}` : wrapped
 }
 
-const QUALIFY_TARGETS = new Set(["bigquery", "databricks", "spark", "trino"])
+// BigQuery supports QUALIFY natively — only wrap for dialects that don't
+const QUALIFY_TARGETS = new Set(["databricks", "spark", "trino"])
+
+// ---------------------------------------------------------------------------
+// SQL keyword fuzzy correction
+// ---------------------------------------------------------------------------
+
+const SQL_KEYWORDS = [
+  "SELECT", "FROM", "WHERE", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER",
+  "FULL", "CROSS", "ON", "AND", "OR", "NOT", "IN", "BETWEEN", "LIKE",
+  "IS", "NULL", "AS", "ORDER", "BY", "GROUP", "HAVING", "LIMIT",
+  "OFFSET", "UNION", "ALL", "DISTINCT", "INSERT", "INTO", "VALUES",
+  "UPDATE", "SET", "DELETE", "CREATE", "TABLE", "ALTER", "DROP",
+  "INDEX", "VIEW", "CASE", "WHEN", "THEN", "ELSE", "END", "EXISTS",
+  "WITH", "OVER", "PARTITION", "WINDOW", "ROWS", "RANGE", "UNBOUNDED",
+  "PRECEDING", "FOLLOWING", "CURRENT", "ROW", "CAST", "COALESCE",
+  "NULLIF", "COUNT", "SUM", "AVG", "MIN", "MAX", "HAVING", "ASC",
+  "DESC", "TRUE", "FALSE", "PRIMARY", "KEY", "FOREIGN", "REFERENCES",
+  "CONSTRAINT", "DEFAULT", "CHECK", "UNIQUE", "TRIGGER", "PROCEDURE",
+  "FUNCTION", "RETURN", "RETURNS", "BEGIN", "DECLARE", "IF", "WHILE",
+  "FOR", "EACH", "AFTER", "BEFORE", "INSTEAD", "OF", "EXECUTE",
+  "GRANT", "REVOKE", "COMMIT", "ROLLBACK", "SAVEPOINT", "TRUNCATE",
+  "MERGE", "USING", "MATCHED", "QUALIFY", "EXCEPT", "INTERSECT",
+]
+
+/**
+ * Levenshtein distance between two strings.
+ */
+function levenshtein(a: string, b: string): number {
+  const m = a.length
+  const n = b.length
+  const dp: number[][] = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0))
+  for (let i = 0; i <= m; i++) dp[i][0] = i
+  for (let j = 0; j <= n; j++) dp[0][j] = j
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      dp[i][j] = a[i - 1] === b[j - 1]
+        ? dp[i - 1][j - 1]
+        : 1 + Math.min(dp[i - 1][j], dp[i][j - 1], dp[i - 1][j - 1])
+    }
+  }
+  return dp[m][n]
+}
+
+/**
+ * Pre-process SQL to fix obvious keyword typos before passing to the Rust fix engine.
+ * Returns the corrected SQL and a list of corrections made.
+ */
+export function fixKeywordTypos(sql: string): { sql: string; corrections: string[] } {
+  const corrections: string[] = []
+  // Tokenize by splitting on whitespace and punctuation boundaries
+  const result = sql.replace(/\b([A-Za-z_]\w*)\b/g, (match) => {
+    const upper = match.toUpperCase()
+    // Skip if it's already a valid keyword
+    if (SQL_KEYWORDS.includes(upper)) return match
+    // Skip if it looks like an identifier (lowercase, mixed case with underscores)
+    if (match.includes("_") || (match[0] === match[0].toLowerCase() && match.length > 3)) return match
+
+    // Only try to fix short all-caps or Title-case tokens that look like keyword typos
+    if (match.length < 3 || match.length > 12) return match
+
+    // Find closest keyword by Levenshtein distance
+    let bestKeyword = ""
+    let bestDist = Infinity
+    for (const kw of SQL_KEYWORDS) {
+      if (Math.abs(kw.length - upper.length) > 2) continue
+      const dist = levenshtein(upper, kw)
+      if (dist < bestDist) {
+        bestDist = dist
+        bestKeyword = kw
+      }
+    }
+
+    // Accept if edit distance is 1-2 and the token is short enough relative to keyword
+    const maxDist = upper.length <= 4 ? 1 : 2
+    if (bestDist > 0 && bestDist <= maxDist && bestKeyword) {
+      corrections.push(`${match} → ${bestKeyword}`)
+      return bestKeyword
+    }
+    return match
+  })
+  return { sql: result, corrections }
+}
 
 // ---------------------------------------------------------------------------
 // Handler registrations
@@ -124,12 +250,21 @@ register("altimate_core.safety", async (params) => {
 // 4. altimate_core.transpile — with IFF/QUALIFY transforms
 register("altimate_core.transpile", async (params) => {
   try {
-    const processed = preprocessIff(params.sql)
+    const sourceLower = params.from_dialect.toLowerCase()
+    const targetLower = params.to_dialect.toLowerCase()
+
+    // Apply dialect-specific preprocessing
+    let processed = params.sql
+    if (sourceLower === "snowflake" && targetLower === "bigquery") {
+      processed = preprocessSnowflakeToBigQuery(processed)
+    } else {
+      processed = preprocessIff(processed, targetLower)
+    }
+
     const raw = core.transpile(processed, params.from_dialect, params.to_dialect)
     const data = toData(raw)
 
     // Post-process QUALIFY for targets that lack native support
-    const targetLower = params.to_dialect.toLowerCase()
     if (QUALIFY_TARGETS.has(targetLower)) {
       // Rust returns transpiled_sql as string[] — use first element
       const transpiled = Array.isArray(data.transpiled_sql)
@@ -183,40 +318,161 @@ register("altimate_core.check", async (params) => {
   }
 })
 
-// 7. altimate_core.fix
+// 7. altimate_core.fix — with keyword typo correction
 register("altimate_core.fix", async (params) => {
   try {
+    // Pre-fix keyword typos before passing to Rust
+    const { sql: preprocessed, corrections } = fixKeywordTypos(params.sql)
+
     const schema = schemaOrEmpty(params.schema_path, params.schema_context)
     const raw = await core.fix(
-      params.sql,
+      preprocessed,
       schema,
       params.max_iterations ?? undefined,
     )
     const data = toData(raw)
+
+    // If we fixed keyword typos and Rust didn't change anything further,
+    // report the keyword fixes as the result
+    if (corrections.length > 0 && !data.fixed && preprocessed !== params.sql) {
+      return ok(true, {
+        ...data,
+        fixed: true,
+        original_sql: params.sql,
+        fixed_sql: data.fixed_sql ?? preprocessed,
+        fixes_applied: [
+          ...(data.fixes_applied as any[] ?? []),
+          ...corrections.map((c) => ({
+            action: "replace_keyword",
+            original: c.split(" → ")[0],
+            replacement: c.split(" → ")[1],
+            confidence: 0.95,
+            explanation: `Fixed keyword typo: ${c}`,
+          })),
+        ],
+      })
+    }
+
+    // If Rust fixed it, ensure we preserve the keyword corrections too
+    if (corrections.length > 0 && data.fixed) {
+      data.original_sql = params.sql
+      data.fixes_applied = [
+        ...corrections.map((c) => ({
+          action: "replace_keyword",
+          original: c.split(" → ")[0],
+          replacement: c.split(" → ")[1],
+          confidence: 0.95,
+          explanation: `Fixed keyword typo: ${c}`,
+        })),
+        ...(data.fixes_applied as any[] ?? []),
+      ]
+    }
+
     return ok(data.fixed !== false, data)
   } catch (e) {
     return fail(e)
   }
 })
 
-// 8. altimate_core.policy
+// 8. altimate_core.policy — with DML-aware schema fallback
 register("altimate_core.policy", async (params) => {
   try {
-    const schema = schemaOrEmpty(params.schema_path, params.schema_context)
+    let schema = schemaOrEmpty(params.schema_path, params.schema_context)
+
+    // If no explicit schema provided, extract table names from SQL and build
+    // a minimal schema so DML statements (DELETE, UPDATE, INSERT, MERGE)
+    // don't fail validation before policy checks can run.
+    if (!params.schema_path && !params.schema_context) {
+      try {
+        const meta = core.extractMetadata(params.sql)
+        if (meta.tables?.length) {
+          const ddl = meta.tables
+            .map((t: string) => `CREATE TABLE ${t} (id INT);`)
+            .join("\n")
+          schema = core.Schema.fromDdl(ddl)
+        }
+      } catch {
+        // Fall back to empty schema if metadata extraction fails
+      }
+    }
+
     const raw = await core.checkPolicy(params.sql, schema, params.policy_json)
     const data = toData(raw)
     return ok(data.allowed !== false, data)
   } catch (e) {
+    // If the error is a validation error, try to extract policy-relevant info
+    // and provide a useful response instead of a raw error
+    const errStr = String(e)
+    if (errStr.includes("validation") || errStr.includes("parse")) {
+      // Parse the policy JSON to do a basic statement-type check
+      try {
+        const policy = JSON.parse(params.policy_json)
+        const rules = policy.rules ?? []
+        const violations: Array<Record<string, any>> = []
+
+        // Check forbidden_operations rules against statement type
+        for (const rule of rules) {
+          if (rule.type === "forbidden_operations" && Array.isArray(rule.operations)) {
+            const sqlUpper = params.sql.trim().toUpperCase()
+            for (const op of rule.operations) {
+              if (sqlUpper.startsWith(op.toUpperCase())) {
+                violations.push({
+                  rule: "forbidden_operations",
+                  category: "query_patterns",
+                  severity: "error",
+                  message: `${op} is a forbidden operation`,
+                  detail: { type: "blocked_statement", statement: op },
+                })
+              }
+            }
+          }
+        }
+
+        if (violations.length > 0) {
+          return ok(false, {
+            allowed: false,
+            violations,
+            warnings: [],
+            policies_evaluated: rules.length,
+          })
+        }
+      } catch {
+        // If policy parsing fails too, return the original error
+      }
+    }
     return fail(e)
   }
 })
 
-// 9. altimate_core.semantics
+// 9. altimate_core.semantics — with implicit cross join detection
 register("altimate_core.semantics", async (params) => {
   try {
     const schema = schemaOrEmpty(params.schema_path, params.schema_context)
     const raw = await core.checkSemantics(params.sql, schema)
     const data = toData(raw)
+
+    // Augment with TypeScript-level detection for comma-joins (implicit cross joins)
+    const findings = (data.findings as any[]) ?? []
+    const commaJoinPattern = /\bFROM\b\s+(\w+)\s+\w*\s*,\s*(\w+)/gi
+    const match = commaJoinPattern.exec(params.sql)
+    if (match) {
+      const hasCommaJoinFinding = findings.some(
+        (f) => f.rule === "implicit_cross_join" || f.rule === "comma_join",
+      )
+      if (!hasCommaJoinFinding) {
+        findings.push({
+          rule: "implicit_cross_join",
+          severity: "warning",
+          message: `Implicit cross join detected: comma-separated tables in FROM clause (${match[1]}, ${match[2]}). Use explicit JOIN syntax for clarity.`,
+          explanation: "Comma-separated tables in the FROM clause create an implicit cross join. While a WHERE clause may filter the result, explicit JOIN...ON syntax is preferred for readability and to avoid accidental cartesian products.",
+          suggestion: "Rewrite using explicit JOIN syntax: FROM table1 JOIN table2 ON ...",
+          confidence: 0.8,
+        })
+        data.findings = findings
+        if (findings.length > 0) data.valid = false
+      }
+    }
+
     return ok(data.valid !== false, data)
   } catch (e) {
     return fail(e)
@@ -234,12 +490,59 @@ register("altimate_core.testgen", async (params) => {
   }
 })
 
-// 11. altimate_core.equivalence
+// 11. altimate_core.equivalence — with normalization for = vs IN
 register("altimate_core.equivalence", async (params) => {
   try {
     const schema = schemaOrEmpty(params.schema_path, params.schema_context)
+
+    // First try direct equivalence check
     const raw = await core.checkEquivalence(params.sql1, params.sql2, schema)
     const data = toData(raw)
+
+    // If Rust says "not equivalent", try normalizing = X to IN (X) and vice versa
+    if (data.equivalent === false) {
+      const normalizeEqToIn = (sql: string): string =>
+        sql.replace(
+          /(\w+)\s*=\s*('(?:[^'\\]|\\.)*'|\d+(?:\.\d+)?)\b/g,
+          "$1 IN ($2)",
+        )
+      const normalizeInToEq = (sql: string): string =>
+        sql.replace(
+          /(\w+)\s+IN\s*\(\s*('(?:[^'\\]|\\.)*'|\d+(?:\.\d+)?)\s*\)/gi,
+          "$1 = $2",
+        )
+
+      // Normalize both to IN form and re-check
+      const norm1 = normalizeEqToIn(params.sql1)
+      const norm2 = normalizeEqToIn(params.sql2)
+      if (norm1 !== params.sql1 || norm2 !== params.sql2) {
+        const retryRaw = await core.checkEquivalence(norm1, norm2, schema)
+        const retryData = toData(retryRaw)
+        if (retryData.equivalent) {
+          return ok(true, {
+            ...retryData,
+            equivalent: true,
+            normalization_applied: "= X ↔ IN (X)",
+          })
+        }
+      }
+
+      // Also try normalizing both to = form
+      const eq1 = normalizeInToEq(params.sql1)
+      const eq2 = normalizeInToEq(params.sql2)
+      if (eq1 !== params.sql1 || eq2 !== params.sql2) {
+        const retryRaw = await core.checkEquivalence(eq1, eq2, schema)
+        const retryData = toData(retryRaw)
+        if (retryData.equivalent) {
+          return ok(true, {
+            ...retryData,
+            equivalent: true,
+            normalization_applied: "IN (X) ↔ = X",
+          })
+        }
+      }
+    }
+
     return ok(data.equivalent !== false, data)
   } catch (e) {
     return fail(e)
@@ -285,12 +588,32 @@ register("altimate_core.rewrite", async (params) => {
   }
 })
 
-// 15. altimate_core.correct
+// 15. altimate_core.correct — with keyword typo correction
 register("altimate_core.correct", async (params) => {
   try {
+    // Pre-fix keyword typos before passing to Rust
+    const { sql: preprocessed, corrections } = fixKeywordTypos(params.sql)
+
     const schema = schemaOrEmpty(params.schema_path, params.schema_context)
-    const raw = await core.correct(params.sql, schema)
+    const raw = await core.correct(preprocessed, schema)
     const data = toData(raw)
+
+    // If we fixed keyword typos, merge that info
+    if (corrections.length > 0) {
+      data.original_sql = params.sql
+      if (data.status === "unfixable" && preprocessed !== params.sql) {
+        // Rust couldn't fix further, but keyword corrections succeeded
+        data.status = corrections.length > 0 ? "fixed" : data.status
+        data.corrected_sql = data.corrected_sql ?? preprocessed
+      }
+      data.changes = [
+        ...corrections.map((c) => ({
+          description: `Fixed keyword typo: ${c}`,
+        })),
+        ...((data.changes as any[]) ?? []),
+      ]
+    }
+
     return ok(data.status !== "unfixable", data)
   } catch (e) {
     return fail(e)
@@ -308,12 +631,54 @@ register("altimate_core.grade", async (params) => {
   }
 })
 
-// 17. altimate_core.classify_pii
+// 17. altimate_core.classify_pii — with credit card pattern augmentation
 register("altimate_core.classify_pii", async (params) => {
   try {
     const schema = schemaOrEmpty(params.schema_path, params.schema_context)
     const raw = core.classifyPii(schema)
-    return ok(true, toData(raw))
+    const data = toData(raw)
+
+    // Augment: add credit card patterns that Rust PII classifier misses
+    const creditCardPatterns = [
+      /credit.?card/i, /card.?number/i, /cc.?num/i, /card.?no/i,
+      /card.?last.?four/i, /last.?four/i, /card.?expir/i, /expiry.?date/i,
+      /cvv/i, /cvc/i, /card.?holder/i, /cardholder/i, /pan(?:_|\b)/i,
+    ]
+
+    const columns = (data.columns as any[]) ?? []
+    const existingCols = new Set(columns.map((c: any) => `${c.table}.${c.column}`))
+
+    // Scan schema tables for credit card column patterns
+    const schemaJson = schema.toJson()
+    if (schemaJson?.tables) {
+      for (const [tableName, tableDef] of Object.entries(schemaJson.tables)) {
+        const table = tableDef as any
+        for (const col of table.columns ?? []) {
+          const colKey = `${tableName}.${col.name}`
+          if (existingCols.has(colKey)) continue
+
+          const isCreditCard = creditCardPatterns.some((p) => p.test(col.name))
+          if (isCreditCard) {
+            columns.push({
+              table: tableName,
+              column: col.name,
+              classification: "Financial",
+              confidence: 0.9,
+              detection_method: "column_name_pattern",
+              suggested_masking: "hash",
+            })
+            existingCols.add(colKey)
+          }
+        }
+      }
+    }
+
+    data.columns = columns
+    data.pii_count = columns.filter((c: any) =>
+      c.classification !== "None" && c.confidence > 0,
+    ).length
+
+    return ok(true, data)
   } catch (e) {
     return fail(e)
   }
@@ -343,7 +708,7 @@ register("altimate_core.resolve_term", async (params) => {
   }
 })
 
-// 20. altimate_core.column_lineage
+// 20. altimate_core.column_lineage — with full depth for CTE tracing
 register("altimate_core.column_lineage", async (params) => {
   try {
     const schema = resolveSchema(params.schema_path, params.schema_context)
@@ -351,6 +716,9 @@ register("altimate_core.column_lineage", async (params) => {
       params.sql,
       params.dialect || undefined,
       schema ?? undefined,
+      params.default_database ?? undefined,
+      params.default_schema ?? undefined,
+      "full", // Ensure full depth for multi-hop CTE lineage tracing
     )
     return ok(true, toData(raw))
   } catch (e) {
