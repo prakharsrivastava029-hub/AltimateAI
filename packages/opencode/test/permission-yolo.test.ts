@@ -344,7 +344,7 @@ describe("yolo mode E2E: permission ask/reply flow", () => {
         })
 
         const pending = await PermissionNext.list()
-        expect(pending.some((p) => p.id === "per_yolo_e2e")).toBe(true)
+        expect(pending.some((p) => String(p.id) === "per_yolo_e2e")).toBe(true)
 
         await PermissionNext.reply({
           requestID: PermissionID.make("per_yolo_e2e"),

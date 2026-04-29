@@ -279,6 +279,19 @@ export const defaultConfig: MergeConfig = {
     ".claude/**",
     "sdks/**",
     "script/upstream/**",
+    // Test files that intentionally reference upstream branding —
+    // either testing upstream API/release fetches, or asserting that
+    // branding strings DON'T leak into shipped source. Excluding from
+    // the branding scan prevents false positives.
+    "packages/opencode/test/upstream/**",
+    "packages/opencode/test/branding/**",
+    // External-API fixture (models.dev response) — keeps real product
+    // names like "OpenCode Zen" because that's what the real API returns.
+    "packages/opencode/test/tool/fixtures/models-api.json",
+    // Transient commit message / PR body files — intentionally quote
+    // upstream brand strings when describing rebrand fixes. See CLAUDE.md
+    // commit workflow conventions.
+    ".github/meta/**",
   ],
 
   skipFiles: [
@@ -331,6 +344,10 @@ export const defaultConfig: MergeConfig = {
     "script/sync-zed.ts",
     // Upstream AGENTS.md references dev branch, misleading for our fork
     "AGENTS.md",
+    // Unused legacy Anthropic prompt variant — active prompt is anthropic.txt.
+    // PR #18186 deleted this; we do not restore it. If upstream resurrects
+    // this filename, skipFiles ensures the overlay drops it.
+    "packages/opencode/src/session/prompt/anthropic-20250930.txt",
   ],
 
   brandingRules: [

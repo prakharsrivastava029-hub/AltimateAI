@@ -280,7 +280,10 @@ function App() {
   const route = useRoute()
   const dimensions = useTerminalDimensions()
   const renderer = useRenderer()
-  renderer.disableStdoutInterception()
+  // altimate_change start — bridge merge: disableStdoutInterception was removed in opentui 0.1.97;
+  // call removed (no-op in current renderer version).
+  ;(renderer as any).disableStdoutInterception?.()
+  // altimate_change end
   const dialog = useDialog()
   const local = useLocal()
   const kv = useKV()
@@ -304,6 +307,7 @@ function App() {
       // Config failure should not prevent TUI from working
     }
   })
+  // altimate_change end
 
   // altimate_change start — trace: open trace in browser
   async function openTraceInBrowser(sessionID: string) {
