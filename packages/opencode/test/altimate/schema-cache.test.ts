@@ -685,6 +685,345 @@ describe("SQLite driver PRAGMA handling", () => {
 // 13. SQLite driver — readonly connection handling
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// 14. Entity-per-table digest integration
+// ---------------------------------------------------------------------------
+
+describe("entity-per-table digest", () => {
+  /** Connector returning N tables in the same schema, all with the same columns. */
+  function entityConnector(
+    tableNames: string[],
+    sharedColumns: { name: string; data_type: string; nullable?: boolean }[],
+    extraTables: Record<string, string[]> = {},
+  ): Connector {
+    return {
+      async connect() {},
+      async execute() { return { columns: [], rows: [], row_count: 0, truncated: false } },
+      async listSchemas() { return ["public"] },
+      async listTables(schema: string) {
+        if (schema !== "public") return []
+        const all = [
+          ...tableNames.map((name) => ({ name, type: "TABLE" })),
+          ...Object.keys(extraTables).map((name) => ({ name, type: "TABLE" })),
+        ]
+        return all
+      },
+      async describeTable(schema: string, table: string) {
+        if (schema !== "public") return []
+        if (extraTables[table]) {
+          return extraTables[table].map((name) => ({
+            name,
+            data_type: "TEXT",
+            nullable: true,
+          }))
+        }
+        return sharedColumns.map((c) => ({
+          name: c.name,
+          data_type: c.data_type,
+          nullable: c.nullable ?? true,
+        }))
+      },
+      async close() {},
+    }
+  }
+
+  test("30 identical-schema tables collapse into one entity group", async () => {
+    const cache = SchemaCache.createInMemory()
+    const tickerNames = Array.from({ length: 30 }, (_, i) => `TICKER_${i}`)
+    const cols = [
+      { name: "Date", data_type: "VARCHAR" },
+      { name: "Open", data_type: "DOUBLE" },
+      { name: "High", data_type: "DOUBLE" },
+      { name: "Low", data_type: "DOUBLE" },
+      { name: "Close", data_type: "DOUBLE" },
+    ]
+    const connector = entityConnector(tickerNames, cols)
+
+    const result = await cache.indexWarehouse("stock-wh", "duckdb", connector)
+
+    // All 30 tables counted, but they should NOT be in tables_cache —
+    // they're collapsed into the entity_groups_cache row.
+    expect(result.tables_indexed).toBe(30)
+    expect(result.columns_indexed).toBe(30 * 5)
+    expect(result.entity_groups).toBeDefined()
+    expect(result.entity_groups).toHaveLength(1)
+    const grp = result.entity_groups![0]
+    expect(grp.pattern).toBe("entity-per-table")
+    expect(grp.table_count).toBe(30)
+    expect(grp.composite_columns).toHaveLength(5)
+    expect(grp.table_names).toHaveLength(30)
+    expect(grp.sample_table).toBe("TICKER_0")
+
+    // Per-table cache rows should be empty for collapsed tables.
+    const tableSearch = cache.search("TICKER_5")
+    expect(tableSearch.tables).toHaveLength(0)
+    // But the entity group should match.
+    expect(tableSearch.entity_groups).toBeDefined()
+    expect(tableSearch.entity_groups).toHaveLength(1)
+    expect(tableSearch.entity_groups![0].matching_tables).toContain("TICKER_5")
+
+    cache.close()
+  })
+
+  test("collapsed tables are searchable by name via entity group", async () => {
+    const cache = SchemaCache.createInMemory()
+    const names = Array.from({ length: 25 }, (_, i) => `STK_${i}`)
+    const cols = [
+      { name: "id", data_type: "INT" },
+      { name: "value", data_type: "FLOAT" },
+    ]
+    await cache.indexWarehouse("wh", "pg", entityConnector(names, cols))
+
+    const r = cache.search("STK_7")
+    expect(r.match_count).toBeGreaterThan(0)
+    expect(r.entity_groups).toBeDefined()
+    expect(r.entity_groups![0].matching_tables).toContain("STK_7")
+
+    cache.close()
+  })
+
+  test("composite columns are searchable", async () => {
+    const cache = SchemaCache.createInMemory()
+    const names = Array.from({ length: 25 }, (_, i) => `T${i}`)
+    const cols = [
+      { name: "uniq_marker_col", data_type: "VARCHAR" },
+      { name: "v", data_type: "INT" },
+    ]
+    await cache.indexWarehouse("wh", "pg", entityConnector(names, cols))
+
+    const r = cache.search("uniq_marker_col")
+    expect(r.entity_groups).toBeDefined()
+    expect(r.entity_groups!.length).toBeGreaterThan(0)
+    cache.close()
+  })
+
+  test("non-entity tables still emit per-table when mixed with entity group", async () => {
+    const cache = SchemaCache.createInMemory()
+    const tickerNames = Array.from({ length: 25 }, (_, i) => `TICK_${i}`)
+    const cols = [
+      { name: "Date", data_type: "VARCHAR" },
+      { name: "Close", data_type: "DOUBLE" },
+    ]
+    const extras = {
+      metadata: ["ticker", "company"],
+      exchange_info: ["code", "country"],
+    }
+    const connector = entityConnector(tickerNames, cols, extras)
+
+    const result = await cache.indexWarehouse("wh", "pg", connector)
+
+    expect(result.entity_groups).toHaveLength(1)
+    expect(result.entity_groups![0].table_count).toBe(25)
+
+    // metadata + exchange_info still searchable by name as plain tables.
+    const metaSearch = cache.search("metadata")
+    expect(metaSearch.tables).toHaveLength(1)
+    expect(metaSearch.tables[0].name).toBe("metadata")
+
+    const exchSearch = cache.search("exchange_info")
+    expect(exchSearch.tables).toHaveLength(1)
+
+    cache.close()
+  })
+
+  test("under-threshold mixed tables produce normal per-table rows (backwards compat)", async () => {
+    const cache = SchemaCache.createInMemory()
+    // 5 mixed tables — below min_tables, no entity group.
+    const connector = mockConnector({
+      public: {
+        users: ["id", "email"],
+        orders: ["order_id", "user_id"],
+        products: ["sku", "name"],
+        events: ["ts", "kind"],
+        logs: ["level", "msg"],
+      },
+    })
+
+    const result = await cache.indexWarehouse("wh", "pg", connector)
+    expect(result.tables_indexed).toBe(5)
+    expect(result.entity_groups).toBeUndefined()
+
+    // All tables should still be findable as individual entries.
+    expect(cache.search("users").tables).toHaveLength(1)
+    expect(cache.search("orders").tables).toHaveLength(1)
+    expect(cache.search("products").tables).toHaveLength(1)
+
+    cache.close()
+  })
+
+  test("re-index clears entity group rows", async () => {
+    const cache = SchemaCache.createInMemory()
+    const v1Names = Array.from({ length: 25 }, (_, i) => `OLD_${i}`)
+    const cols = [{ name: "x", data_type: "INT" }]
+    await cache.indexWarehouse("wh", "pg", entityConnector(v1Names, cols))
+    expect(cache.search("OLD_5").entity_groups).toBeDefined()
+
+    // Re-index with non-entity data
+    const v2 = mockConnector({ public: { fresh: ["id"] } })
+    await cache.indexWarehouse("wh", "pg", v2)
+
+    // Old entity group gone
+    const stale = cache.search("OLD_5")
+    expect(stale.match_count).toBe(0)
+    // Fresh data present
+    expect(cache.search("fresh").tables).toHaveLength(1)
+
+    cache.close()
+  })
+
+  test("custom thresholds are honoured by indexWarehouse", async () => {
+    const cache = SchemaCache.createInMemory()
+    // Only 10 same-shape tables — below default min_tables=20, so by default
+    // would NOT be detected. Pass a lower threshold and verify it triggers.
+    const names = Array.from({ length: 10 }, (_, i) => `T${i}`)
+    const cols = [{ name: "x", data_type: "INT" }]
+    const connector = entityConnector(names, cols)
+
+    const defaultRun = await cache.indexWarehouse("wh", "pg", connector)
+    expect(defaultRun.entity_groups).toBeUndefined()
+
+    const tunedRun = await cache.indexWarehouse("wh", "pg", connector, {
+      entityMinTables: 5,
+    })
+    expect(tunedRun.entity_groups).toBeDefined()
+    expect(tunedRun.entity_groups).toHaveLength(1)
+    expect(tunedRun.entity_groups![0].table_count).toBe(10)
+
+    cache.close()
+  })
+
+  // -------------------------------------------------------------------------
+  // C1 regression: listColumns must include synthetic rows reconstructed
+  // from collapsed entity groups so PII detection / SQL pre-validation
+  // don't go blind on entity-per-table warehouses.
+  // -------------------------------------------------------------------------
+
+  test("listColumns reconstructs columns for fully-collapsed entity-group warehouses", async () => {
+    const cache = SchemaCache.createInMemory()
+    const tickerNames = Array.from({ length: 25 }, (_, i) => `TICKER_${i}`)
+    const cols = [
+      { name: "ssn", data_type: "VARCHAR" },
+      { name: "email", data_type: "VARCHAR" },
+      { name: "amount", data_type: "DOUBLE" },
+    ]
+    const connector = entityConnector(tickerNames, cols)
+    await cache.indexWarehouse("wh", "duckdb", connector)
+
+    const listed = cache.listColumns("wh")
+    // 25 tables × 3 columns = 75 reconstructed rows.
+    expect(listed).toHaveLength(25 * 3)
+
+    // Every reconstructed row should carry the collapsed table name and
+    // a fully-formed FQN so downstream consumers can group/iterate by
+    // table.
+    const tablesSeen = new Set(listed.map((r) => r.table))
+    expect(tablesSeen.size).toBe(25)
+    expect(tablesSeen.has("TICKER_0")).toBe(true)
+    expect(tablesSeen.has("TICKER_24")).toBe(true)
+
+    const sample = listed.find(
+      (r) => r.table === "TICKER_3" && r.name === "email",
+    )
+    expect(sample).toBeDefined()
+    expect(sample!.data_type).toBe("VARCHAR")
+    expect(sample!.fqn).toBe("public.TICKER_3.email")
+
+    cache.close()
+  })
+
+  test("listColumns merges per-table and collapsed-group columns", async () => {
+    const cache = SchemaCache.createInMemory()
+    const tickerNames = Array.from({ length: 22 }, (_, i) => `T_${i}`)
+    const sharedCols = [{ name: "v", data_type: "INT" }]
+    const extras = {
+      metadata: ["catalog_id", "label"],
+    }
+    const connector = entityConnector(tickerNames, sharedCols, extras)
+    await cache.indexWarehouse("wh", "pg", connector)
+
+    const listed = cache.listColumns("wh")
+    // 22 collapsed tables × 1 column + 1 plain table × 2 columns = 24.
+    expect(listed).toHaveLength(22 + 2)
+
+    // Plain-table columns come from columns_cache.
+    expect(listed.some((c) => c.table === "metadata" && c.name === "catalog_id")).toBe(
+      true,
+    )
+    // Collapsed columns come from entity_groups_cache.
+    expect(listed.some((c) => c.table === "T_5" && c.name === "v")).toBe(true)
+
+    cache.close()
+  })
+
+  test("listColumns honours limit across combined per-table + collapsed rows", async () => {
+    const cache = SchemaCache.createInMemory()
+    const tickerNames = Array.from({ length: 25 }, (_, i) => `T_${i}`)
+    const sharedCols = [
+      { name: "a", data_type: "INT" },
+      { name: "b", data_type: "INT" },
+    ]
+    const connector = entityConnector(tickerNames, sharedCols)
+    await cache.indexWarehouse("wh", "pg", connector)
+
+    // Total reconstructable rows = 25 × 2 = 50; clip to 7.
+    const listed = cache.listColumns("wh", 7)
+    expect(listed).toHaveLength(7)
+
+    cache.close()
+  })
+
+  test("listColumns is empty for an unknown warehouse even with entity groups", async () => {
+    const cache = SchemaCache.createInMemory()
+    const names = Array.from({ length: 25 }, (_, i) => `T${i}`)
+    await cache.indexWarehouse(
+      "real-wh",
+      "pg",
+      entityConnector(names, [{ name: "v", data_type: "INT" }]),
+    )
+
+    expect(cache.listColumns("ghost")).toHaveLength(0)
+
+    cache.close()
+  })
+
+  test("listColumns reconstruction enables PII detection on collapsed warehouses (C1 regression)", async () => {
+    // Integration test for the original regression: tables collapsed into
+    // an entity group must still be visible to downstream column scanners.
+    // We verify by walking the reconstructed columns and confirming PII
+    // candidate names like ssn / email show up under each member table —
+    // exactly the input shape `pii-detector.ts` consumes.
+    const cache = SchemaCache.createInMemory()
+    const tableNames = Array.from({ length: 30 }, (_, i) => `tenant_${i}`)
+    const cols = [
+      { name: "tenant_id", data_type: "VARCHAR" },
+      { name: "user_email", data_type: "VARCHAR" },
+      { name: "ssn", data_type: "VARCHAR" },
+      { name: "amount", data_type: "DOUBLE" },
+    ]
+    await cache.indexWarehouse("wh", "pg", entityConnector(tableNames, cols))
+
+    const listed = cache.listColumns("wh")
+
+    // Every collapsed member table appears in the column list.
+    const piiCandidates = listed.filter(
+      (c) => c.name === "user_email" || c.name === "ssn",
+    )
+    expect(piiCandidates).toHaveLength(30 * 2)
+
+    // And one PII candidate per (tenant, ssn) and (tenant, user_email).
+    const ssnTables = new Set(
+      listed.filter((c) => c.name === "ssn").map((c) => c.table),
+    )
+    expect(ssnTables.size).toBe(30)
+
+    cache.close()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 15. SQLite driver — readonly connection handling
+// ---------------------------------------------------------------------------
+
 describe("SQLite driver readonly connections", () => {
   test("readonly connection can read existing database", async () => {
     const { connect } = await import("@altimateai/drivers/sqlite")
